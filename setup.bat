@@ -3,7 +3,7 @@ chcp 65001 >nul
 set PYTHONUTF8=1
 cd /d "%~dp0"
 
-rem GigaAM longform extra pins torch 2.10.*, and plain PyPI gives a CPU-only torch on Windows.
+rem Plain PyPI gives a CPU-only torch on Windows.
 rem So GigaAM goes first and a CUDA build of the 2.10 line is installed last.
 rem Override the CUDA build with: set CUDA_TAG=cu126
 if "%CUDA_TAG%"=="" set CUDA_TAG=cu128
@@ -23,8 +23,13 @@ call .venv\Scripts\activate.bat
 python --version
 python -m pip install --upgrade pip
 
-if not exist GigaAM git clone https://github.com/salute-developers/GigaAM.git
-pip install -e ".\GigaAM[torch,longform]"
+if not exist GigaAM (
+    git clone https://github.com/salute-developers/GigaAM.git
+) else (
+    git -C GigaAM pull --ff-only
+)
+if errorlevel 1 exit /b 1
+pip install -e ".\GigaAM[torch]"
 if errorlevel 1 exit /b 1
 pip install -r requirements.txt
 

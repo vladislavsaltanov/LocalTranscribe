@@ -1,4 +1,5 @@
 numpy
 soundfile
 tqdm
-faster-whisper
+pyannote.audio==4.0.*
+torchcodec==0.10

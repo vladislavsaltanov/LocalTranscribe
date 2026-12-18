@@ -2,8 +2,7 @@
 
 Локальная расшифровка видео в текст с таймкодами и разделением по спикерам. Всё работает на вашей видеокарте NVIDIA, без облачных сервисов.
 
-- **Русский** (по умолчанию) — [GigaAM-v3](https://github.com/salute-developers/GigaAM)
-- **Английский** (`--lang en`) — [Whisper large-v3](https://github.com/openai/whisper) через [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+- **Русский** (по умолчанию) и **английский** (`--lang en`) — [GigaAM-v4](https://github.com/salute-developers/GigaAM) (`v4_rnnt`): на ~35% лучше v3 в русском и превосходит Whisper large-v3 в английском; для 21 языка — `--model multilingual_v2_rnnt`
 - **Спикеры** — [pyannote](https://github.com/pyannote/pyannote-audio), количество определяется автоматически
 
 Пример результата:
@@ -22,7 +21,7 @@
 
 ## Установка
 
-1. Запустите `setup.bat`. Он создаст `.venv`, склонирует GigaAM, поставит зависимости и CUDA-сборку torch. Если в конце `CUDA available: False`, попробуйте другую сборку: `set CUDA_TAG=cu126` и запустите снова.
+1. Запустите `setup.bat`. Он создаст `.venv`, скачает или обновит GigaAM, поставит зависимости и CUDA-сборку torch. Если в конце `CUDA available: False`, попробуйте другую сборку: `set CUDA_TAG=cu126` и запустите снова.
 2. Примите условия использования моделей на Hugging Face (кнопка на странице модели):
    - [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)
    - [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
@@ -32,15 +31,15 @@
    setx HF_TOKEN hf_xxx
    ```
 
-   После этого откройте терминал заново.
+   После этого откройте терминал заново. Токен нужен только для разделения по спикерам: без `HF_TOKEN` текст распознаётся без меток.
 
-При первом запуске скачиваются модели: GigaAM для русского, около 3 ГБ Whisper для английского.
+При первом запуске скачиваются модели: GigaAM-v4 (около 0,5 ГБ) и GigaAM VAD для нарезки длинного аудио.
 
 ## Запуск
 
 ```
 run.bat video.mp4 -o video.txt                          # русский
-run.bat video.mp4 -o video.txt --lang en                # английский
+run.bat video.mp4 -o video.txt --lang en                # английский (GigaAM-v4)
 run.bat video.mp4 -o video.txt --lang en --speakers 2   # точное число спикеров
 run.bat video.mp4 -o video.txt --speakers 1             # без разделения по спикерам
 ```
@@ -48,11 +47,11 @@ run.bat video.mp4 -o video.txt --speakers 1             # без разделе�
 | Флаг | Что делает |
 |---|---|
 | `-o FILE` | Файл результата (по умолчанию `transcript.txt`) |
-| `--lang ru\|en` | Язык видео (по умолчанию `ru`) |
+| `--lang ru\|en` | Язык видео: метки спикеров, фильтры филлеров и подсказка для `multilingual_v2_rnnt` (GigaAM-v4 понимает ru и en сам) |
 | `--speakers N` | Число спикеров. По умолчанию определяется само; `1` — без разделения |
-| `--model NAME` | Модель распознавания (по умолчанию `v3_e2e_rnnt` для ru, `large-v3` для en; для скорости — `large-v3-turbo`) |
+| `--model NAME` | Модель распознавания (по умолчанию `v4_rnnt` для ru и en; `multilingual_v2_rnnt` — 21 язык, `v4_ctc` — быстрее, `v3_*` — старые) |
 | `--keep-fillers` | Не убирать «э-э», «м-м», um, uh и т.п. |
-| `--gigaam-vad` | Штатная нарезка GigaAM вместо нарезки по паузам (только ru) |
+| `--gigaam-vad` | Штатная нарезка GigaAM-VAD вместо нарезки по паузам |
 
 ## Результат
 
@@ -64,4 +63,4 @@ run.bat video.mp4 -o video.txt --speakers 1             # без разделе�
 
 ## Лицензия
 
-Код — [MIT](LICENSE). Модели распространяются на своих условиях: GigaAM и Whisper — MIT, модели pyannote требуют принять условия на Hugging Face.
+Код — [MIT](LICENSE). Модели GigaAM (включая VAD) — MIT, модели pyannote требуют принять условия на Hugging Face.

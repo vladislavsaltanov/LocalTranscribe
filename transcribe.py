@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Транскрипция видео: GigaAM-v3 (русский) или Whisper (английский) по словам + pyannote (спикеры).
+"""Транскрипция видео: GigaAM-v4 (русский и английский) по словам + pyannote (спикеры).
 
 Запуск:
     set HF_TOKEN=hf_xxx
@@ -21,10 +21,9 @@ warnings.filterwarnings("ignore", message="(?s).*degrees of freedom is <= 0")
 
 import numpy as np
 import soundfile as sf
-import torch  # заодно грузит cuBLAS/cuDNN - без них faster-whisper не запустится на GPU
+import torch  # заодно грузит cuBLAS/cuDNN для работы моделей на GPU
 import gigaam
 from gigaam import vad_utils
-from faster_whisper import WhisperModel
 from pyannote.audio import Pipeline
 from pyannote.audio.pipelines.utils.hook import ProgressHook
 from tqdm import tqdm
@@ -109,8 +108,10 @@ def pause_aware_segments(wav_file, sr, device=torch.device("cpu"), **_):
     """Подмена нарезки GigaAM (vad_utils.segment_audio_file): возвращает (куски аудио, границы)."""
     audio = gigaam.load_audio(wav_file)
     total = audio.shape[0] / sr
-    vad = vad_utils.get_pipeline(device)
-    regions = [(max(0.0, r.start), min(total, r.end)) for r in vad(wav_file).get_timeline().support()]
+    vad = vad_utils.get_vad_model(device)
+    probs = vad.speech_probs(audio).numpy()
+    regions = [(max(0.0, s), min(total, e))
+               for s, e in vad_utils.speech_timestamps(probs, vad.step_sec, total)]
     spans = plan_chunks(regions, total=total)
     return [audio[int(a * sr):int(b * sr)] for a, b in spans], spans
 
@@ -152,7 +153,7 @@ def drop_fillers(words: list, filler_re) -> list:
     return out
 
 
-def transcribe(wav: str, model_name: str, tmp: str, pause_vad: bool = True) -> list:
+def transcribe(wav: str, model_name: str, tmp: str, pause_vad: bool = True, lang: str = "ru") -> list:
     """Возвращает слова [(start, end, text), ...] в секундах от начала записи."""
     data, sr = sf.read(wav, dtype="float32")
     cuts = find_cuts(data, sr)
@@ -170,7 +171,9 @@ def transcribe(wav: str, model_name: str, tmp: str, pause_vad: bool = True) -> l
         offset = a / sr
         last = None
         with contextlib.redirect_stdout(io.StringIO()):  # GigaAM печатает служебную статистику
-            result = asr.transcribe_longform(part, word_timestamps=True)
+            result = asr.transcribe_longform(part, word_timestamps=True, language=lang)
+        if isinstance(result, dict):  # у v4/multilingual_v2 два выхода: e2e (с пунктуацией) и raw
+            result = result["e2e"]
         for seg in result:
             if seg.words:
                 for w in seg.words:
@@ -182,32 +185,6 @@ def transcribe(wav: str, model_name: str, tmp: str, pause_vad: bool = True) -> l
         bar.update((b - a) / sr)
         if last is not None:  # последняя распознанная фраза - чтобы видеть, что оно живое
             tqdm.write(f"  [{hms(last.start + offset)}] {last.text.strip()[:70]}")
-    bar.close()
-    return words
-
-
-def transcribe_en(wav: str, model_name: str) -> list:
-    """Английский через Whisper (faster-whisper). Возвращает слова [(start, end, text), ...] в секундах."""
-    data, _ = sf.read(wav, dtype="float32")
-    print("Загрузка модели распознавания...")
-    cuda = torch.cuda.is_available()
-    asr = WhisperModel(model_name, device="cuda" if cuda else "cpu", compute_type="float16" if cuda else "int8")
-    # vad_filter пропускает тишину, на которой Whisper галлюцинирует; без опоры на прошлый текст он не зацикливается
-    segments, info = asr.transcribe(data, language="en", word_timestamps=True, vad_filter=True,
-                                    condition_on_previous_text=False)
-    words, next_report = [], CHUNK_S
-    bar = tqdm(total=info.duration, unit="s", desc="Распознавание", bar_format=BAR_FMT)
-    for seg in segments:  # генератор: распознавание идёт по мере чтения
-        for w in seg.words:
-            if words and not w.word.startswith(" "):  # кусок слова без пробела (X + -rays) - клеим к предыдущему
-                words[-1] = (words[-1][0], w.end, words[-1][2] + w.word.strip())
-            elif w.word.strip():
-                words.append((w.start, w.end, w.word.strip()))
-        bar.update(seg.end - bar.n)
-        if seg.end >= next_report:  # свежая фраза раз в CHUNK_S секунд аудио - чтобы видеть, что оно живое
-            tqdm.write(f"  [{hms(seg.start)}] {seg.text.strip()[:70]}")
-            next_report = seg.end + CHUNK_S
-    bar.update(info.duration - bar.n)
     bar.close()
     return words
 
@@ -267,18 +244,17 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("video")
     ap.add_argument("-o", "--output", default="transcript.txt")
-    ap.add_argument("--lang", choices=["ru", "en"], default="ru", help="язык видео: ru - GigaAM, en - Whisper")
+    ap.add_argument("--lang", choices=["ru", "en"], default="ru",
+                    help="язык видео: метки спикеров, фильтры филлеров и подсказка для multilingual_v2_rnnt")
     ap.add_argument("--speakers", type=int, help="число спикеров; по умолчанию определяется само, 1 - без разделения")
-    ap.add_argument("--model", help="модель распознавания; по умолчанию v3_e2e_rnnt для ru, large-v3 для en")
+    ap.add_argument("--model", help="модель распознавания; по умолчанию v4_rnnt (ru-en; multilingual_v2_rnnt - 21 язык, v3_* - старые)")
     ap.add_argument("--diar-model", default="pyannote/speaker-diarization-community-1")
     ap.add_argument("--keep-fillers", action="store_true", help="не убирать э-э, м-м-м, um, uh и т.п.")
-    ap.add_argument("--gigaam-vad", action="store_true", help="штатная нарезка GigaAM вместо нарезки по паузам (ru)")
+    ap.add_argument("--gigaam-vad", action="store_true", help="штатная нарезка GigaAM-VAD вместо нарезки по паузам")
     args = ap.parse_args()
 
     token = os.environ.get("HF_TOKEN")
     if not token:
-        if args.lang == "ru":  # GigaAM читает токен для нарезки длинного аудио из этой же переменной окружения
-            raise SystemExit("Задайте HF_TOKEN (нужен для pyannote).")
         print("HF_TOKEN не задан - текст будет без спикеров.")
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -287,10 +263,8 @@ def main() -> None:
         extract_audio(args.video, wav)
 
         print("[2/4] Распознавание речи")
-        if args.lang == "en":
-            words = transcribe_en(wav, args.model or "large-v3")
-        else:
-            words = transcribe(wav, args.model or "v3_e2e_rnnt", tmp, pause_vad=not args.gigaam_vad)
+        words = transcribe(wav, args.model or "v4_rnnt", tmp,
+                           pause_vad=not args.gigaam_vad, lang=args.lang)
 
         turns = []
         if token and args.speakers != 1:
